@@ -1,14 +1,14 @@
 # Eco Globe development with Orca
 
-> Orchestration has moved to T3 Code; see [T3_DEVELOPMENT.md](T3_DEVELOPMENT.md). The runtime, SQL and verification sections below still apply to T3 worktrees. Orca-specific dispatch and setup-hook steps are historical.
+> Orchestration has moved to T3 Code; see [T3_WORKFLOW.md](T3_WORKFLOW.md). The runtime, SQL and verification sections below still apply to T3 worktrees. Orca-specific dispatch, model defaults, and setup-hook steps are historical.
 
 Codex owns backend/API/SQL and tooling; Claude owns web/admin/mobile. Use `.agents/skills/eco-globe-agent-pair/SKILL.md` for supervised implementation and reciprocal review.
 
 ## Baseline and models
 
-Continuing work uses `codex/deploy-ecoglobe-backend`, which includes the committed Orca setup. The earlier `origin/main` baseline predates that setup. Preserve primary uncommitted documents and maintenance work. Recheck the base before every new feature.
+Continuing work uses `codex/deploy-ecoglobe-backend`, which includes the committed runtime setup. The earlier `origin/main` baseline predates that setup. Preserve primary uncommitted documents and maintenance work. Recheck the base before every new feature.
 
-Codex defaults to `gpt-6.1-sol`, medium reasoning, Standard service (`service_tier = "default"`). Claude defaults to `claude-opus-5-5`, medium. Keep permission handling Manual; do not add bypass flags. Shared installed Orca CLI, orchestration, and computer-use skills serve both agents.
+Current T3 Code provider/model defaults, runtime modes, journey testing, copywriter, and Council settings live in [T3_WORKFLOW.md](T3_WORKFLOW.md) and [TSTACK_SKILLS.md](TSTACK_SKILLS.md). (Historical Orca defaults were Codex `gpt-6.1-sol` and Claude `claude-opus-5-5`.)
 
 ## Isolated local runtime
 

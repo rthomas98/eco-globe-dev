@@ -31,6 +31,7 @@ A feedstock and biomass marketplace platform connecting sellers with buyers thro
 ```
 apps/
   web/          → Next.js (all 4 portals via route groups)
+  admin/        → Standalone Next.js admin application
   mobile/       → Expo React Native app
 packages/
   backend/      → Azure API service and SQL schema/migrations
@@ -61,7 +62,8 @@ packages/
 pnpm dev
 
 # Development (specific apps)
-pnpm dev:web          # Next.js only
+pnpm dev:web          # Next.js web portals only
+pnpm dev:admin        # Standalone admin app only
 pnpm dev:mobile       # Expo only
 pnpm dev:api          # Backend API only
 
@@ -101,8 +103,17 @@ pnpm --filter=@eco-globe/backend start
 ## Design Principles
 
 - **Shared core reuse**: Auth, search, workflow, reporting, and notification services are centralized — do not duplicate across portals
+- **File extensions**: Use `.tsx` for any file containing JSX/React components and `.ts` for pure TypeScript
 - Do not reset the database when adding a new feature or fixing issues
 
-## T3 Code collaboration
+## Code Quality
 
-For paired development, read `.agents/skills/eco-globe-agent-pair/SKILL.md` and `docs/T3_DEVELOPMENT.md` (orchestration via T3 Code `delegate_task`); runtime and SQL helper details remain in `docs/ORCA_DEVELOPMENT.md`. Codex owns backend, Claude owns frontend; require reciprocal review and objective checks. Codex uses `gpt-6.1-sol`, medium reasoning and Standard service.
+After any TypeScript fix, run the full workspace type-check (`pnpm type-check`) before making additional changes. Do not chain multiple TypeScript fixes without verifying each one passes.
+
+## Agent workflow
+
+For implementation, delegation, reciprocal review, or integration, read [docs/T3_WORKFLOW.md](docs/T3_WORKFLOW.md). Before paired dispatch, read [.agents/skills/eco-globe-agent-pair/SKILL.md](.agents/skills/eco-globe-agent-pair/SKILL.md). Isolated worktree runtime and Docker SQL Server helper details remain in [docs/ORCA_DEVELOPMENT.md](docs/ORCA_DEVELOPMENT.md).
+
+Codex (`gpt-6.2-sol`) coordinates and owns backend/API/SQL/contracts; Claude (`claude-fable-5-2`) owns assigned web, admin, and mobile frontend; GPT-6.2 Astra tests user journeys before UI pull requests; Gemini 4 Neon writes all new or changed user-facing copy. Use one writer per checkout, explicit shared-file ownership, and `runtimeMode: "auto"` for routine workers. Merging, pushing, deploying to Azure/Vercel, and shared Azure SQL migrations require explicit user approval; see [Merge](docs/T3_WORKFLOW.md#merge).
+
+For Council reviews and installed `tstack` skills, read [docs/TSTACK_SKILLS.md](docs/TSTACK_SKILLS.md). Keep `AGENTS.md` and `CLAUDE.md` synchronized as regular files (do not replace either with a symlink; `scripts/orca-runtime.py` forbids unknown symlinks).

@@ -1,17 +1,15 @@
 ---
 name: eco-globe-agent-pair
-description: Coordinate Eco Globe backend and frontend changes using T3 Code delegated workers, isolated runtimes, and reciprocal review.
+description: Coordinate EcoGlobe backend/frontend task contracts, isolated implementation, copy, journey testing, reciprocal review, and integration through T3 Code.
 ---
 
-# Eco Globe paired development
+1. Read `docs/T3_WORKFLOW.md`, `AGENTS.md` / `CLAUDE.md`, and `docs/ORCA_DEVELOPMENT.md` for isolated runtime and SQL helpers. Establish scope, exact base (inspect live HEAD/branch; do not assume `origin/main`), editable paths, shared-file writer, executable contract, and acceptance checks. Preserve dirty work.
+2. Resolve live native `t3-code` targets via `orchestrator_capabilities` under the workflow's dispatch rules. Routine work uses medium effort and `runtimeMode: "auto"`: Codex (`codex` / `gpt-6.2-sol`, `reasoningEffort: medium`, `serviceTier: default`) for backend/coordination; Claude (`claudeAgent` / `claude-fable-5-2`, `effort: medium`, `fastMode: false`) for web/admin/mobile frontend; GPT-6.2 Astra (`codex` / `gpt-6.2-astra`) for pre-PR journey testing; Gemini 4 Neon (`antigravity` / `gemini-4-neon`, `thought_level: medium`, never Orchestrator or Hoably's metered enterprise instance) for user-facing copy. Council uses its separate high-effort `approval-required` configuration in `docs/TSTACK_SKILLS.md`. Always pass `target.options` explicitly, verify the launch receipt, and never substitute providers or go beyond `auto`.
+3. Use T3-managed `isolation: "worktree"` for implementation. Verify the actual base and writer before edits. Begin every worktree runtime brief with `export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh" --no-use && nvm use >/dev/null && pnpm orca:prepare && pnpm orca:check` (never `check` before `prepare`), and do not add symlinks in project inputs. Never share the integration checkout with workers.
+4. Send self-contained briefs and collect completion notifications without polling. Require exact source/digest (note Codex in `auto` mode leaves changes uncommitted for the supervisor to commit), changed paths, checks run, and blockers. Start each independent review as a fresh `delegate_task`.
+5. Get all new or changed user-facing copy from the Gemini 4 Neon copywriter (read-only); the file's writer applies the copy deck verbatim and requests revisions rather than rewording.
+6. Obtain reciprocal reviews (Codex on frontend, Claude on backend) and, for UI changes, a GPT-6.2 Astra journey test of the candidate revision before the PR. Then let the single integration owner apply accepted changes, run `pnpm type-check`, `pnpm lint`, `pnpm build`, `pnpm orca:verify`, and applicable browser/SQL checks, and record source, local runtime/SQL, native, provider, and hosted evidence separately under `docs/verification/`.
 
-Read `AGENTS.md` and `docs/T3_DEVELOPMENT.md` before dispatch.
+For requested images, use the installed image-generation tool with a task-specific prompt and report the actual generator used; do not claim a text-model setting selects an image model.
 
-1. Inspect Git status and the selected base. Preserve existing changes; T3 worktrees start from the local commit and do not copy uncommitted edits. Use separate worktrees (`delegate_task` with `isolation: "worktree"`) for implementation so local credentials, ports, and writable files do not collide.
-2. Dispatch T3 delegated tasks. Codex owns backend/API/SQL and runtime tooling; Claude owns web/admin/mobile UI. Assign each shared file (types, manifests, integration tests) to exactly one editor, and put the ownership and guardrails in each task brief.
-3. Use Codex `gpt-6.1-sol` with `{reasoningEffort: "medium", serviceTier: "default"}`; Claude `claude-opus-5-5` with `{effort: "medium", fastMode: false}`. Pass options explicitly. Never request Fast mode or priority service. Check the returned provider, model and options rather than trusting agent self-identification.
-4. Review the other agent's exact diff in a new `delegate_task` round per review, carrying the brief and prior findings. Return concrete defects and evidence; the owner fixes them. Repeat focused review after fixes and integrate only the reviewed commits.
-5. Run runtime isolation tests, backend tests, types, lint, builds and applicable browser stories on the combined revision. Record pre-existing failures separately. SQL-unconfigured runtime checks do not prove authenticated/database workflows.
-6. Record the final commit or file hashes, tests, browser evidence and blockers. Agreement alone is insufficient. Cancel unfinished tasks. Commit/push/deploy only when requested.
-
-For requested images, use the installed image-generation tool and a task-specific prompt. Prefer the user's Astra image-generation choice only if that tool actually offers it; otherwise report the actual available generator. Do not claim a text-model setting chooses the image model.
+The user's task controls external actions, merges, deployments, and paid usage. This skill authorizes no push, merge, Azure/Vercel deploy, shared SQL migration, provider write, or release.

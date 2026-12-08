@@ -28,6 +28,7 @@ build/
 .claude/agents/*
 !.claude/agents/frontend-dev.md
 !.claude/agents/backend-review.md
+!.claude/skills/
 
 # OS
 .DS_Store
