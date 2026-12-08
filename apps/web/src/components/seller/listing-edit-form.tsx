@@ -65,6 +65,12 @@ export interface ListingEditFormProps {
   backLink?: { href: string; label: string };
   /** Page heading; omit when the surrounding page already renders one. */
   title?: string;
+  /** Extra control shown in the top action bar, left of Cancel (the admin delete button). */
+  headerAction?: React.ReactNode | ((state: { busy: boolean }) => React.ReactNode);
+  /** Disables saving and cancelling while an external mutation (such as delete) is in flight. */
+  disabled?: boolean;
+  /** Reports when a save or document mutation/status sync is in flight. */
+  onBusyChange?: (busy: boolean) => void;
   className?: string;
 }
 
@@ -81,6 +87,9 @@ export function ListingEditForm({
   statusHelp,
   backLink,
   title,
+  headerAction,
+  disabled = false,
+  onBusyChange,
   className = "px-4 py-6 sm:px-8 sm:py-8",
 }: ListingEditFormProps) {
   const [form, setForm] = useState<ListingForm>(() => formFromRecord(record));
@@ -103,6 +112,11 @@ export function ListingEditForm({
   );
   const { selected: status, notice: statusNotice, sync } = statusState ?? statusSync.getState();
   const statusConfirmed = sync === "idle";
+  const formBusy = saving || !statusConfirmed;
+
+  useEffect(() => {
+    onBusyChange?.(formBusy);
+  }, [formBusy, onBusyChange]);
   // Owned listings are never teasers, so the seller company id is always present.
   const sellerCompanyId = record.sellerCompanyId ?? undefined;
   const locations = useCompanyLocations(sellerCompanyId);
@@ -128,6 +142,7 @@ export function ListingEditForm({
   const toggleClaim = (c: string) => setField("claims", form.claims.includes(c) ? form.claims.filter((x) => x !== c) : [...form.claims, c]);
 
   const handleSave = async () => {
+    if (disabled) return;
     const decision = statusSync.decideSave();
     if (!decision.ok) return;
     const { target, serverStatus, listingStatusCode } = decision;
@@ -160,9 +175,10 @@ export function ListingEditForm({
       <div className={className}>
         <div className={`mb-6 flex flex-wrap items-center gap-4 ${backLink ? "justify-between" : "justify-end"}`}>
           {backLink && <Link href={backLink.href} className="inline-flex items-center gap-2 text-sm font-medium text-neutral-500 hover:text-neutral-900"><ArrowLeft className="size-4" />{backLink.label}</Link>}
-          <div className="flex items-center gap-2">
-            <Button variant="secondary" size="md" onClick={onCancel} disabled={saving}>Cancel</Button>
-            <Button variant="primary" size="md" onClick={() => void handleSave()} disabled={saving || !statusConfirmed} style={saving || !statusConfirmed ? { opacity: 0.6, cursor: "not-allowed" } : undefined}>{saving ? "Saving…" : "Save changes"}</Button>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {typeof headerAction === "function" ? headerAction({ busy: formBusy }) : headerAction}
+            <Button variant="secondary" size="md" onClick={onCancel} disabled={saving || disabled}>Cancel</Button>
+            <Button variant="primary" size="md" onClick={() => void handleSave()} disabled={saving || disabled || !statusConfirmed} style={saving || disabled || !statusConfirmed ? { opacity: 0.6, cursor: "not-allowed" } : undefined}>{saving ? "Saving…" : "Save changes"}</Button>
           </div>
         </div>
         {error && <p className="mb-4 rounded-lg bg-red-50 px-4 py-3 text-sm text-red-700" role="alert">{error}</p>}

@@ -8,6 +8,7 @@ import {
   listingHasSds,
   listingStatusLabel,
   listingStatusTone,
+  parseDeletedListingParam,
 } from "./admin-listings.ts";
 
 const draft = { id: 3, title: "Rice husk", sellerCompanyName: "Delta Agri", listingStatusCode: "draft", documents: [] };
@@ -47,10 +48,18 @@ test("SDS indicator reads the sds document type only", () => {
   assert.equal(listingHasSds({ documents: [{ documentTypeCode: "certification" }] }), false);
 });
 
-test("closed listings reopen; every other status closes", () => {
-  assert.deepEqual(adminListingActions("closed"), { canClose: false, canReopen: true });
+test("closed listings reopen; every other status closes; any status can be deleted", () => {
+  assert.deepEqual(adminListingActions("closed"), { canClose: false, canReopen: true, canDelete: true });
   for (const s of ["draft", "pending_review", "published", "paused"]) {
-    assert.deepEqual(adminListingActions(s), { canClose: true, canReopen: false });
+    assert.deepEqual(adminListingActions(s), { canClose: true, canReopen: false, canDelete: true });
+  }
+});
+
+test("deleted banner label accepts only an LS-<digits> value", () => {
+  assert.equal(parseDeletedListingParam("LS-124"), "LS-124");
+  assert.equal(parseDeletedListingParam("ls-7"), "LS-7");
+  for (const bad of [null, "", "124", "LS-", "LS-12a", "LS-12 ", " LS-12", "LS--12", "LS-1.5", "LS-12\nLS-13", "LS-1234567890123456", "<b>LS-1</b>", "Your account"]) {
+    assert.equal(parseDeletedListingParam(bad), null, JSON.stringify(bad));
   }
 });
 

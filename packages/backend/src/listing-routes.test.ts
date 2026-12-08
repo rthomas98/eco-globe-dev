@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { Readable } from "node:stream";
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import sql from "mssql";
 
@@ -165,6 +165,261 @@ test("deleting an already-deleted document returns 404 without starting a transa
   );
   assert.equal(begin.mock.callCount(), 0);
 });
+
+const deletionListing = {
+  id: 42,
+  title: "Mistaken listing",
+  slug: "mistaken-listing",
+  sellerCompanyId: 58,
+};
+const linkedHistoryGuidance =
+  "Close the listing instead to remove it from the marketplace while keeping its history.";
+const foreignKeyConflict =
+  `This listing cannot be permanently deleted because it is referenced by other records. ${linkedHistoryGuidance}`;
+const blockedDeletion = (labels: string) =>
+  `This listing cannot be permanently deleted because it has linked ${labels}. ${linkedHistoryGuidance}`;
+
+const listingDeletionCases: {
+  name: string;
+  path?: string;
+  role?: "admin" | "seller" | "anonymous";
+  listingStatus?: string;
+  missing?: boolean;
+  references?: string[];
+  sqlError?: unknown;
+  expectedError?: { status: number; message: string };
+}[] = [
+  {
+    name: "requires authentication",
+    role: "anonymous",
+    expectedError: { status: 401, message: "Missing or invalid bearer session token." },
+  },
+  {
+    name: "denies the owning seller before listing lookup",
+    role: "seller",
+    expectedError: { status: 403, message: "Only platform admins can permanently delete listings." },
+  },
+  {
+    name: "rejects an invalid query value",
+    path: "42?permanent=invalid",
+    expectedError: { status: 400, message: "permanent must be true or false." },
+  },
+  {
+    name: "rejects conflicting query values",
+    path: "42?permanent=true&permanent=false",
+    expectedError: { status: 400, message: "permanent must be true or false." },
+  },
+  {
+    name: "reports a missing listing",
+    missing: true,
+    expectedError: { status: 404, message: "Listing not found." },
+  },
+  { name: "deletes a closed listing and audits the deleted documents" },
+  {
+    name: "deletes a draft listing by encoded slug",
+    path: "mistaken%2Dlisting?permanent=true",
+    listingStatus: "draft",
+  },
+  {
+    name: "blocks orders and quotes",
+    references: ["orders", "quotes"],
+    expectedError: { status: 409, message: blockedDeletion("orders, quotes") },
+  },
+  {
+    name: "blocks market portfolios and demo presentations",
+    references: ["market portfolios", "demo presentations"],
+    expectedError: { status: 409, message: blockedDeletion("market portfolios, demo presentations") },
+  },
+  {
+    name: "blocks demo orders",
+    references: ["demo orders"],
+    expectedError: { status: 409, message: blockedDeletion("demo orders") },
+  },
+  {
+    name: "rolls back on a direct SQL 547",
+    sqlError: { number: 547 },
+    expectedError: { status: 409, message: foreignKeyConflict },
+  },
+  {
+    name: "rolls back on a nested SQL 547",
+    sqlError: { originalError: { info: { number: 547 } } },
+    expectedError: { status: 409, message: foreignKeyConflict },
+  },
+  {
+    name: "closes for the owning seller when the flag is omitted",
+    path: "42",
+    role: "seller",
+    listingStatus: "published",
+  },
+  {
+    name: "closes for an admin when the flag is false",
+    path: "42?permanent=false",
+    listingStatus: "paused",
+  },
+];
+
+for (const scenario of listingDeletionCases) {
+  test(`listing deletion ${scenario.name}`, async (t) => {
+    const path = scenario.path ?? "42?permanent=true";
+    const role = scenario.role ?? "admin";
+    const initialStatus = scenario.listingStatus ?? "closed";
+    const pool = new sql.ConnectionPool("Server=127.0.0.1;Database=synthetic");
+    t.mock.method(sql, "connect", async () => pool);
+    t.mock.method(sql.ConnectionPool.prototype, "request", () => new sql.Request());
+    const transactionRequests = new WeakSet<sql.Request>();
+    t.mock.method(sql.Transaction.prototype, "request", () => {
+      const request = new sql.Request();
+      transactionRequests.add(request);
+      return request;
+    });
+    const begin = t.mock.method(sql.Transaction.prototype, "begin", async () => undefined);
+    const commit = t.mock.method(sql.Transaction.prototype, "commit", async () => undefined);
+    const rollback = t.mock.method(sql.Transaction.prototype, "rollback", async () => undefined);
+    const steps: string[] = [];
+    let listingStatusCode = initialStatus;
+    t.mock.method(sql.Request.prototype, "query", async function (this: sql.Request, statement: string) {
+      const param = (name: string) => this.parameters[name]?.value;
+      if (statement.includes("FROM dbo.UserSessions s")) {
+        assert.notEqual(role, "anonymous");
+        return { recordset: [{ id: 1, userId: 7, activeCompanyId: 58, activeRoleCode: role, accountStatusCode: "active" }] };
+      }
+      // Session activity is part of authentication, outside the listing transaction.
+      if (statement.includes("UPDATE dbo.UserSessions")) return { recordset: [] };
+      if (statement.includes("JOIN dbo.SellerProfiles sp")) {
+        assert.equal(role, "seller");
+        return { recordset: [{ Id: 2 }] };
+      }
+      if (statement.includes("FROM dbo.CompanyMembers cm")) {
+        return { recordset: [{
+          id: 58,
+          companyTypeCode: "seller",
+          memberRoleCode: role === "admin" ? "admin" : "owner",
+          permissionTierCode: role === "admin" ? "admin_override" : "standard",
+        }] };
+      }
+
+      const transactional = transactionRequests.has(this);
+      if (statement.startsWith("SELECT l.Id")) {
+        steps.push(transactional ? "transaction listing read" : "listing read");
+        const key = decodeURIComponent(path.split("?")[0]!);
+        const slugLookup = key === deletionListing.slug;
+        assert.match(statement, slugLookup ? /WHERE l\.Slug=@key/ : /WHERE l\.Id=@key/);
+        assert.equal(param("key"), slugLookup ? deletionListing.slug : 42);
+        assert.equal(param("admin"), role === "admin" ? 1 : 0);
+        assert.doesNotMatch(statement, /ls\.Code='published'/);
+        return { recordset: scenario.missing ? [] : [{ ...deletionListing, listingStatusCode }] };
+      }
+      if (statement.startsWith("SELECT d.Id")) {
+        steps.push("document projection");
+        return { recordset: [] };
+      }
+
+      assert.ok(transactional);
+      assert.equal(param("id"), 42);
+      if (statement === "SELECT Id FROM dbo.Listings WITH (XLOCK, HOLDLOCK) WHERE Id=@id") {
+        steps.push("listing lock");
+        return { recordset: [{ Id: 42 }] };
+      }
+      if (statement.includes("SELECT label FROM @references")) {
+        steps.push("reference checks");
+        for (const table of [
+          "Orders", "CheckoutAttempts", "Quotes", "Contracts", "SampleRequests",
+          "SampleShippingQuotes", "SampleShippingCredits", "SampleShippingReferrals",
+          "LabRequests", "PilotRequests", "ListingSdsRequests", "MarketPortfolioListings",
+          "DemoOrders", "DemoPresentations", "DemoPlaylistSources",
+        ]) {
+          const column = table === "DemoPresentations" || table === "DemoPlaylistSources" ? "SourceListingId" : "ListingId";
+          assert.ok(statement.includes(`OBJECT_ID('dbo.${table}','U') IS NOT NULL`));
+          assert.ok(statement.includes(`FROM dbo.${table} WITH (HOLDLOCK) WHERE ${column}=@id`));
+        }
+        return { recordset: (scenario.references ?? []).map(label => ({ label })) };
+      }
+      if (statement === "DELETE FROM dbo.ListingDocuments OUTPUT DELETED.Id AS id WHERE ListingId=@id") {
+        steps.push("delete documents");
+        return { recordset: [{ id: 90 }] };
+      }
+      if (statement.includes("DELETE FROM dbo.ListingFavorites")) {
+        steps.push("delete related rows");
+        for (const table of ["ListingFavorites", "ListingInterestEvents", "SampleListingPolicies"]) {
+          assert.ok(statement.includes(`DELETE FROM dbo.${table} WHERE ListingId=@id`));
+        }
+      } else if (statement.startsWith("INSERT dbo.AuditLogs")) {
+        steps.push("audit");
+        assert.equal(param("user"), 7);
+        assert.equal(param("company"), 58);
+        assert.match(statement, /RecordTypes WHERE Code='listing'/);
+        if (path.includes("permanent=true")) {
+          assert.match(statement, /ActorTypes WHERE Code='admin'/);
+          assert.match(statement, /COALESCE\(\(SELECT Id FROM dbo\.AuditActionTypes WHERE Code='deleted'\), \(SELECT Id FROM dbo\.AuditActionTypes WHERE Code='status_changed'\)\)/);
+          assert.deepEqual(JSON.parse(param("previous")), {
+            ...deletionListing, listingStatusCode: initialStatus, deletedDocumentCount: 1,
+          });
+          assert.deepEqual(JSON.parse(param("next")), { deleted: true });
+          assert.equal(param("reason"), "Listing permanently deleted by admin.");
+        } else {
+          assert.deepEqual(JSON.parse(param("next")), { listingStatusCode: "closed" });
+        }
+      } else if (statement === "DELETE FROM dbo.Listings WHERE Id=@id") {
+        steps.push("delete listing");
+        if (scenario.sqlError) throw scenario.sqlError;
+      } else if (statement.startsWith("UPDATE dbo.Listings")) {
+        steps.push("close listing");
+        assert.match(statement, /ListingStatusId=\(SELECT Id FROM dbo\.ListingStatuses WHERE Code='closed'\)/);
+        listingStatusCode = "closed";
+      } else {
+        assert.fail(`Unexpected SQL: ${statement}`);
+      }
+      return { recordset: [] };
+    });
+
+    const request = Readable.from([]) as IncomingMessage;
+    request.method = "DELETE";
+    request.headers = role === "anonymous" ? {} : { authorization: "Bearer synthetic" };
+    let status: number | undefined;
+    let body: unknown;
+    const response = {
+      writeHead: (code: number) => { status = code; },
+      end: (json: string) => { body = JSON.parse(json); },
+    } as unknown as ServerResponse;
+    const handle = () => handleListingRoute(request, response, new URL(`http://local/api/listings/${path}`));
+    const permanentReadSteps = ["transaction listing read", "listing lock", "reference checks"];
+    const permanentWriteSteps = ["delete documents", "delete related rows", "audit", "delete listing"];
+    const { expectedError } = scenario;
+    if (expectedError) {
+      await assert.rejects(handle, (error: unknown) =>
+        error instanceof ApiError && error.status === expectedError.status && error.message === expectedError.message,
+      );
+      const expectedSteps = scenario.missing ? permanentReadSteps.slice(0, 1)
+        : scenario.references ? permanentReadSteps
+        : scenario.sqlError ? [...permanentReadSteps, ...permanentWriteSteps]
+        : [];
+      assert.deepEqual(steps, expectedSteps);
+      assert.equal(begin.mock.callCount(), expectedSteps.length ? 1 : 0);
+      assert.equal(rollback.mock.callCount(), expectedSteps.length ? 1 : 0);
+      assert.equal(commit.mock.callCount(), 0);
+      assert.equal(status, undefined);
+      return;
+    }
+
+    assert.equal(await handle(), true);
+    assert.equal(status, 200);
+    assert.equal(begin.mock.callCount(), 1);
+    assert.equal(commit.mock.callCount(), 1);
+    assert.equal(rollback.mock.callCount(), 0);
+    if (path.includes("permanent=true")) {
+      assert.deepEqual(steps, [...permanentReadSteps, ...permanentWriteSteps]);
+      assert.deepEqual(body, {
+        ok: true,
+        deleted: { ...deletionListing, previousStatusCode: initialStatus, deletedDocumentCount: 1 },
+      });
+    } else {
+      assert.deepEqual(steps, [
+        "listing read", "transaction listing read", "close listing", "audit", "listing read", "document projection",
+      ]);
+      assert.partialDeepStrictEqual(body, { ok: true, listing: { id: 42, listingStatusCode: "closed" } });
+    }
+  });
+}
 
 // These handler tests assert emitted SQL/parameters, not SQL Server CASE execution.
 for (const scenario of [

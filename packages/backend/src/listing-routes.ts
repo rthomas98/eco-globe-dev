@@ -4,7 +4,7 @@ import { listingText as text, listingNumeric as numeric, validateSpecifications 
 export { validateSpecifications } from "./listing-validation.js";
 import { hasDemoEstimateMarker } from "../../shared/src/demo-estimates.mjs";
 import { usableListingDocumentSql } from "./listing-safety.js";
-import { enqueueListingReview, auditListingLifecycle } from "./staff-alerts.js";
+import { enqueueListingReview, auditListingLifecycle, auditListingDeletion } from "./staff-alerts.js";
 import { handleListingSdsRequestRoute } from "./listing-sds-requests.js";
 import { portfolioId } from "./market-portfolio-domain.js";
 import { requirePortfolioAccess } from "./market-portfolio-store.js";
@@ -170,6 +170,103 @@ async function readListing(
   if (!rows[0]) throw new ApiError(404, "Listing not found.");
   return rows[0];
 }
+
+const permanentDeletionReferences = [
+  ["Orders", "ListingId", "orders"],
+  ["CheckoutAttempts", "ListingId", "checkout attempts"],
+  ["Quotes", "ListingId", "quotes"],
+  ["Contracts", "ListingId", "contracts"],
+  ["SampleRequests", "ListingId", "sample requests"],
+  ["SampleShippingQuotes", "ListingId", "sample shipping quotes"],
+  ["SampleShippingCredits", "ListingId", "sample shipping credits"],
+  ["SampleShippingReferrals", "ListingId", "sample shipping referrals"],
+  ["LabRequests", "ListingId", "lab testing requests"],
+  ["PilotRequests", "ListingId", "pilot requests"],
+  ["ListingSdsRequests", "ListingId", "SDS requests"],
+  ["MarketPortfolioListings", "ListingId", "market portfolios"],
+  ["DemoOrders", "ListingId", "demo orders"],
+  ["DemoPresentations", "SourceListingId", "demo presentations"],
+  ["DemoPlaylistSources", "SourceListingId", "demo playlists"],
+];
+
+// Compile each reference check only when its table exists. Hold the matching
+// rows or key ranges until the delete commits so new references cannot slip in.
+const permanentDeletionReferenceSql = `
+  DECLARE @references TABLE (position int IDENTITY, label nvarchar(64));
+  ${permanentDeletionReferences.map(([table, column, label]) => `
+  IF OBJECT_ID('dbo.${table}','U') IS NOT NULL
+    INSERT INTO @references (label)
+    EXEC sys.sp_executesql
+      N'SELECT TOP (1) @label FROM dbo.${table} WITH (HOLDLOCK) WHERE ${column}=@id',
+      N'@id int, @label nvarchar(64)', @id=@id, @label=N'${label}';`).join("")}
+  SELECT label FROM @references ORDER BY position;
+`;
+
+const permanentDeletionGuidance =
+  "Close the listing instead to remove it from the marketplace while keeping its history.";
+
+function isForeignKeyConflict(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  if ("number" in error && error.number === 547) return true;
+  const original = "originalError" in error ? error.originalError : undefined;
+  const info = original && typeof original === "object" && "info" in original
+    ? original.info
+    : undefined;
+  return !!info && typeof info === "object" && "number" in info && info.number === 547;
+}
+
+async function permanentlyDeleteListing(key: string, auth: AuthContext) {
+  return runInTransaction(async (tx) => {
+    const listing = await readListing(key, auth, tx);
+    const listingId = id(listing.id);
+    const params = [int("id", listingId)];
+    await queryRowsWithParamsInTransaction(
+      tx,
+      "SELECT Id FROM dbo.Listings WITH (XLOCK, HOLDLOCK) WHERE Id=@id",
+      params,
+    );
+    const references = await queryRowsWithParamsInTransaction<{ label: string }>(
+      tx, permanentDeletionReferenceSql, params,
+    );
+    if (references.length) {
+      const labels = references.map(({ label }) => label).join(", ");
+      throw new ApiError(409, `This listing cannot be permanently deleted because it has linked ${labels}. ${permanentDeletionGuidance}`);
+    }
+
+    const deletedDocuments = await queryRowsWithParamsInTransaction(
+      tx, "DELETE FROM dbo.ListingDocuments OUTPUT DELETED.Id AS id WHERE ListingId=@id", params,
+    );
+    await queryRowsWithParamsInTransaction(
+      tx,
+      `IF OBJECT_ID('dbo.ListingFavorites','U') IS NOT NULL
+         EXEC sys.sp_executesql N'DELETE FROM dbo.ListingFavorites WHERE ListingId=@id', N'@id int', @id=@id;
+       IF OBJECT_ID('dbo.ListingInterestEvents','U') IS NOT NULL
+         EXEC sys.sp_executesql N'DELETE FROM dbo.ListingInterestEvents WHERE ListingId=@id', N'@id int', @id=@id;
+       IF OBJECT_ID('dbo.SampleListingPolicies','U') IS NOT NULL
+         EXEC sys.sp_executesql N'DELETE FROM dbo.SampleListingPolicies WHERE ListingId=@id', N'@id int', @id=@id;`,
+      params,
+    );
+    const previous = {
+      id: listingId,
+      title: listing.title,
+      slug: listing.slug,
+      sellerCompanyId: listing.sellerCompanyId,
+      listingStatusCode: listing.listingStatusCode,
+      deletedDocumentCount: deletedDocuments.length,
+    };
+    await auditListingDeletion(tx, auth, previous);
+    try {
+      await queryRowsWithParamsInTransaction(tx, "DELETE FROM dbo.Listings WHERE Id=@id", params);
+    } catch (error) {
+      if (isForeignKeyConflict(error))
+        throw new ApiError(409, `This listing cannot be permanently deleted because it is referenced by other records. ${permanentDeletionGuidance}`);
+      throw error;
+    }
+    const { listingStatusCode, ...deleted } = previous;
+    return { ...deleted, previousStatusCode: listingStatusCode };
+  });
+}
+
 async function save(
   request: IncomingMessage,
   response: ServerResponse,
@@ -528,8 +625,21 @@ export async function handleListingRoute(
       return true;
     }
     if (method === "DELETE" && parts.length === 3) {
-      const auth = await requireSessionAuth(request),
-        listing = await readListing(decodeURIComponent(parts[2]!), auth);
+      const auth = await requireSessionAuth(request);
+      const permanent = url.searchParams.get("permanent");
+      if (
+        url.searchParams.getAll("permanent").some(value => value !== permanent) ||
+        (permanent !== null && permanent !== "true" && permanent !== "false")
+      )
+        throw new ApiError(400, "permanent must be true or false.");
+      if (permanent === "true") {
+        if (!auth.isAdmin)
+          throw new ApiError(403, "Only platform admins can permanently delete listings.");
+        const deleted = await permanentlyDeleteListing(decodeURIComponent(parts[2]!), auth);
+        sendJson(response, 200, { ok: true, deleted });
+        return true;
+      }
+      const listing = await readListing(decodeURIComponent(parts[2]!), auth);
       await seller(auth, id(listing.sellerCompanyId));
       await runInTransaction(async tx => {
         const before = await readListing(String(listing.id), auth, tx);

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useCallback, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Building2, CheckCircle2, RefreshCw } from "lucide-react";
@@ -8,10 +8,12 @@ import { Button } from "@eco-globe/ui";
 import { useDemoUser } from "@/lib/demo-user";
 import { useListing } from "@/lib/use-listings";
 import { adminListingKey } from "@/lib/admin-listings";
-import type { ListingStatusCode } from "@/lib/listings-api";
+import { describeBackendError } from "@/lib/backend-client";
+import { deleteListingPermanently, type ListingStatusCode } from "@/lib/listings-api";
 import { ListingEditForm, type ListingStatusChoice } from "@/components/seller/listing-edit-form";
 import type { ValidationIssue } from "@/components/seller/listing-form";
 import { AdminDetailPage } from "./admin-detail-page";
+import { DeleteListingDialog } from "./delete-listing-dialog";
 
 const ADMIN_STATUS_CHOICES: ListingStatusChoice[] = [
   { value: "draft", label: "Draft" },
@@ -49,6 +51,16 @@ export function AdminListingEditPage({ id }: { id: string }) {
   const listingKey = adminListingKey(id);
   const detail = useListing(listingKey, "owned", { enabled: !!user });
   const record = detail.record;
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [formBusy, setFormBusy] = useState(false);
+  const deletingRef = useRef(false);
+  const formBusyRef = useRef(false);
+  const handleFormBusyChange = useCallback((busy: boolean) => {
+    formBusyRef.current = busy;
+    setFormBusy(busy);
+  }, []);
 
   const page = (children: React.ReactNode, subtitle?: React.ReactNode) => (
     <AdminDetailPage
@@ -84,6 +96,22 @@ export function AdminListingEditPage({ id }: { id: string }) {
     );
   }
 
+  const deletePermanently = async () => {
+    if (deletingRef.current || formBusyRef.current) return;
+    deletingRef.current = true;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      await deleteListingPermanently(record.id);
+      // The record is gone; stay busy while the listings table loads with its notice.
+      router.push(`/admin/listings?deleted=LS-${record.id}`);
+    } catch (err) {
+      deletingRef.current = false;
+      setDeleteError(describeBackendError(err, "The listing could not be deleted."));
+      setDeleting(false);
+    }
+  };
+
   const seller = record.sellerCompanyName ?? `Company ${record.sellerCompanyId ?? "unknown"}`;
   return page(
     <>
@@ -105,8 +133,29 @@ export function AdminListingEditPage({ id }: { id: string }) {
       <ListingEditForm
         key={record.id}
         record={record}
-        onSaved={(saved) => { detail.replace(saved); router.push(`/admin/listings/${saved.id}`); }}
-        onCancel={() => router.push(`/admin/listings/${id}`)}
+        disabled={deleting}
+        onBusyChange={handleFormBusyChange}
+        onSaved={(saved) => {
+          if (deletingRef.current) return;
+          detail.replace(saved);
+          router.push(`/admin/listings/${saved.id}`);
+        }}
+        onCancel={() => {
+          if (deletingRef.current) return;
+          router.push(`/admin/listings/${id}`);
+        }}
+        headerAction={({ busy }) => (
+          <Button
+            variant="secondary"
+            size="md"
+            disabled={deleting || busy}
+            onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}
+            className="text-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+            style={{ border: "1px solid #B91C1C" }}
+          >
+            Delete listing
+          </Button>
+        )}
         statusChoices={ADMIN_STATUS_CHOICES}
         writableStatuses={ADMIN_WRITABLE_STATUSES}
         submissionStatuses={ADMIN_SUBMISSION_STATUSES}
@@ -115,6 +164,15 @@ export function AdminListingEditPage({ id }: { id: string }) {
         statusHelp="Admins may publish directly. Publishing or submitting requires an SDS on file and complete pricing, supply and location. Feedstock state and frequency are recommended."
         className=""
       />
+      {confirmingDelete && (
+        <DeleteListingDialog
+          listingLabel={`LS-${record.id}`}
+          busy={deleting || formBusy}
+          error={deleteError}
+          onConfirm={() => void deletePermanently()}
+          onClose={() => setConfirmingDelete(false)}
+        />
+      )}
     </>,
     <>Seller: <span className="font-semibold text-neutral-900">{seller}</span> · Listing #{record.id}</>,
   );

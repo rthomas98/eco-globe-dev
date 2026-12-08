@@ -1,14 +1,15 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronLeft, ChevronRight, FileWarning, Plus, Search, ShieldCheck } from "lucide-react";
 import { ExportDropdown } from "@/components/admin/export-dropdown";
 import { DataBoundary, useBackendData } from "@/components/shared/data-state";
 import { describeBackendError } from "@/lib/backend-client";
 import { fetchOrders, type ApiOrder } from "@/lib/api-orders";
 import { portalMoney } from "@/lib/api-portal";
-import { closeListing, fetchListings, reopenListing, type BackendListing } from "@/lib/listings-api";
+import { closeListing, deleteListingPermanently, fetchListings, reopenListing, type BackendListing } from "@/lib/listings-api";
 import { formatNumber } from "@/lib/listing-format";
 import { LISTING_SEARCH_FIELDS, type ListingSearchField } from "@/lib/listing-search";
 import {
@@ -19,9 +20,11 @@ import {
   listingHasSds,
   listingStatusLabel,
   listingStatusTone,
+  parseDeletedListingParam,
   type AdminListingStatusFilter,
 } from "@/lib/admin-listings";
 import { CloseListingDialog } from "./close-listing-dialog";
+import { DeleteListingDialog } from "./delete-listing-dialog";
 
 const PAGE_SIZE = 20;
 
@@ -58,7 +61,30 @@ const TONE_CLASS = {
 const CONTROL_CLASS = "rounded-full bg-white px-3 py-2 text-sm";
 const CONTROL_STYLE = { border: "1px solid #F0F0F0" };
 
-/** Admin listing management: every listing in every status, with create, edit, close and reopen. */
+/**
+ * Reports a delete made on a listing's detail or edit page, which redirect here with
+ * `?deleted=LS-<id>`. The parameter is removed once read, so a reload does not repeat the notice.
+ */
+function DeletedListingNotice({ onNotice }: { onNotice: (message: string) => void }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const hasParam = params.has("deleted");
+  const deletedLabel = parseDeletedListingParam(params.get("deleted"));
+
+  useEffect(() => {
+    if (!hasParam) return;
+    if (deletedLabel) onNotice(`Listing ${deletedLabel} was permanently deleted.`);
+    const next = new URLSearchParams(params.toString());
+    next.delete("deleted");
+    const query = next.toString();
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+  }, [hasParam, deletedLabel, onNotice, params, pathname, router]);
+
+  return null;
+}
+
+/** Admin listing management: every listing in every status, with create, edit, close, reopen and delete. */
 export function AdminListingsTable() {
   const listings = useBackendData(
     // For platform admins the owned scope returns every listing in every status.
@@ -73,15 +99,18 @@ export function AdminListingsTable() {
   const [search, setSearch] = useState("");
   const [searchIn, setSearchIn] = useState<ListingSearchField>("product");
   const [page, setPage] = useState(1);
+  // Listings permanently deleted on this page; the loaded list still holds them until a reload.
+  const [deletedIds, setDeletedIds] = useState<ReadonlySet<number>>(() => new Set());
   const [closing, setClosing] = useState<BackendListing | null>(null);
+  const [deleting, setDeleting] = useState<BackendListing | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [dialogError, setDialogError] = useState<string | null>(null);
   const [rowError, setRowError] = useState<{ id: number; message: string } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const all = useMemo(
-    () => (listings.data ?? []).map((l) => updated[l.id] ?? l),
-    [listings.data, updated],
+    () => (listings.data ?? []).filter((l) => !deletedIds.has(l.id)).map((l) => updated[l.id] ?? l),
+    [listings.data, updated, deletedIds],
   );
   const activity = useMemo(() => {
     const byListing = new Map<number, ApiOrder[]>();
@@ -119,6 +148,24 @@ export function AdminListingsTable() {
       setClosing(null);
     } catch (err) {
       setDialogError(describeBackendError(err, "The listing could not be closed."));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting || busyId !== null) return;
+    setBusyId(deleting.id);
+    setDialogError(null);
+    try {
+      await deleteListingPermanently(deleting.id);
+      setDeletedIds((prev) => new Set(prev).add(deleting.id));
+      setNotice(`LS-${deleting.id} (${deleting.title}) was permanently deleted.`);
+      setRowError(null);
+      setDeleting(null);
+    } catch (err) {
+      // A listing with linked records is refused (409); the reason stays in the dialog.
+      setDialogError(describeBackendError(err, "The listing could not be deleted."));
     } finally {
       setBusyId(null);
     }
@@ -220,6 +267,9 @@ export function AdminListingsTable() {
         )}
       </div>
 
+      <Suspense fallback={null}>
+        <DeletedListingNotice onNotice={setNotice} />
+      </Suspense>
       {notice && (
         <p role="status" className="mx-4 mb-4 flex items-center justify-between gap-3 rounded-lg bg-green-50 px-4 py-3 text-sm text-green-800 sm:mx-6">
           {notice}
@@ -263,6 +313,7 @@ export function AdminListingsTable() {
                       disabled={busyId !== null}
                       error={rowError?.id === l.id ? rowError.message : null}
                       onClose={() => { setDialogError(null); setClosing(l); }}
+                      onDelete={() => { setDialogError(null); setDeleting(l); }}
                       onReopen={() => void reopen(l)}
                     />
                   ))}
@@ -288,6 +339,15 @@ export function AdminListingsTable() {
           error={dialogError}
           onConfirm={() => void confirmClose()}
           onClose={() => setClosing(null)}
+        />
+      )}
+      {deleting && (
+        <DeleteListingDialog
+          listingLabel={`LS-${deleting.id} (${deleting.title})`}
+          busy={busyId === deleting.id}
+          error={dialogError}
+          onConfirm={() => void confirmDelete()}
+          onClose={() => setDeleting(null)}
         />
       )}
     </div>
@@ -329,20 +389,22 @@ function RowActions({
   disabled,
   onClose,
   onReopen,
+  onDelete,
 }: {
   listing: BackendListing;
   busy: boolean;
   disabled: boolean;
   onClose: () => void;
   onReopen: () => void;
+  onDelete: () => void;
 }) {
-  const { canClose, canReopen } = adminListingActions(listing.listingStatusCode);
+  const { canClose, canReopen, canDelete } = adminListingActions(listing.listingStatusCode);
   return (
-    <div className="flex items-center gap-3 whitespace-nowrap">
+    <div className="flex items-center gap-2.5 whitespace-nowrap">
       <Link href={`/admin/listings/LS-${listing.id}`} className="font-medium text-neutral-700 hover:underline">View</Link>
       <Link href={`/admin/listings/LS-${listing.id}/edit`} className="font-medium text-neutral-900 hover:underline">Edit</Link>
       {canClose && (
-        <button type="button" onClick={onClose} disabled={disabled} className="font-medium text-red-700 hover:underline disabled:opacity-50">
+        <button type="button" onClick={onClose} disabled={disabled} className="font-medium text-amber-700 hover:underline disabled:opacity-50">
           Close
         </button>
       )}
@@ -351,11 +413,16 @@ function RowActions({
           {busy ? "Reopening…" : "Reopen"}
         </button>
       )}
+      {canDelete && (
+        <button type="button" onClick={onDelete} disabled={disabled} aria-label={`Delete LS-${listing.id}`} className="font-medium text-red-700 hover:underline disabled:opacity-50">
+          Delete
+        </button>
+      )}
     </div>
   );
 }
 
-// Keeps View/Edit/Close/Reopen visible when the table is wider than the screen and scrolls sideways.
+// Keeps View/Edit/Close/Reopen/Delete visible when the table is wider than the screen and scrolls sideways.
 const STICKY_ACTIONS = "sticky right-0 bg-white pl-3 pr-1 shadow-[-8px_0_8px_-8px_rgba(0,0,0,0.12)]";
 
 function ListingRow({
@@ -366,6 +433,7 @@ function ListingRow({
   error,
   onClose,
   onReopen,
+  onDelete,
 }: {
   listing: BackendListing;
   activity: OrderActivity | null;
@@ -374,6 +442,7 @@ function ListingRow({
   error: string | null;
   onClose: () => void;
   onReopen: () => void;
+  onDelete: () => void;
 }) {
   const view = `/admin/listings/LS-${l.id}`;
   const td = "py-3.5 pr-3 text-sm text-neutral-700";
@@ -398,7 +467,7 @@ function ListingRow({
         <td className={td}>{activity?.orders ?? "—"}</td>
         <td className="py-3.5 pr-3 text-sm text-neutral-900">{activity?.orders ? activity.value : "—"}</td>
         <td className={`${STICKY_ACTIONS} py-3.5 text-sm group-hover:bg-neutral-50`}>
-          <RowActions listing={l} busy={busy} disabled={disabled} onClose={onClose} onReopen={onReopen} />
+          <RowActions listing={l} busy={busy} disabled={disabled} onClose={onClose} onReopen={onReopen} onDelete={onDelete} />
         </td>
       </tr>
       {error && (

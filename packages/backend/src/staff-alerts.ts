@@ -13,7 +13,7 @@ import {
   type ResendEmailPayload,
 } from "./email.js";
 import { requireSessionAuth } from "./auth.js";
-import { ApiError, sendJson } from "./http.js";
+import { ApiError, sendJson, type AuthContext } from "./http.js";
 
 const parameter = (
   name: string,
@@ -91,6 +91,35 @@ export async function auditListingLifecycle(
           ? "Listing closed; history retained."
           : "Listing restored to draft; history retained.",
       ),
+    ],
+  );
+}
+
+export async function auditListingDeletion(
+  tx: sql.Transaction,
+  auth: Pick<AuthContext, "userId" | "companyId">,
+  previous: {
+    id: number;
+    title: unknown;
+    slug: unknown;
+    sellerCompanyId: unknown;
+    listingStatusCode: unknown;
+    deletedDocumentCount: number;
+  },
+) {
+  await queryRowsWithParamsInTransaction(
+    tx,
+    `INSERT dbo.AuditLogs(ActorUserId,ActorCompanyId,ActorTypeId,ActionTypeId,RecordTypeId,RecordId,PreviousValue,NewValue,Reason,CreatedByUserId,UpdatedByUserId)
+    VALUES(@user,@company,(SELECT Id FROM dbo.ActorTypes WHERE Code='admin'),
+      COALESCE((SELECT Id FROM dbo.AuditActionTypes WHERE Code='deleted'), (SELECT Id FROM dbo.AuditActionTypes WHERE Code='status_changed')),
+      (SELECT Id FROM dbo.RecordTypes WHERE Code='listing'),@id,@previous,@next,@reason,@user,@user)`,
+    [
+      parameter("user", auth.userId, sql.Int),
+      parameter("company", auth.companyId ?? null, sql.Int),
+      parameter("id", previous.id, sql.Int),
+      parameter("previous", JSON.stringify(previous)),
+      parameter("next", JSON.stringify({ deleted: true })),
+      parameter("reason", "Listing permanently deleted by admin."),
     ],
   );
 }

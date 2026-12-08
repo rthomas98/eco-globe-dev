@@ -270,6 +270,30 @@ export async function closeListing(id: number) {
   return response.listing;
 }
 
+export interface DeletedListingSummary {
+  id: number;
+  title: string;
+  slug: string;
+  sellerCompanyId: number | null;
+  previousStatusCode: string;
+  deletedDocumentCount: number;
+}
+
+/**
+ * Admin-only hard delete. The backend answers 409 when orders, quotes or other
+ * linked records exist; those listings can only be closed.
+ */
+export async function deleteListingPermanently(id: number) {
+  const response = await apiFetch<{ ok?: unknown; deleted?: Partial<DeletedListingSummary> }>(
+    `/api/listings/${id}?permanent=true`,
+    { method: "DELETE" },
+  );
+  if (response?.ok !== true || !response.deleted || response.deleted.id !== id) {
+    throw new Error("The server did not confirm permanent deletion.");
+  }
+  return response.deleted as DeletedListingSummary;
+}
+
 /** Move a closed listing back to draft; the backend accepts exactly this body for a reopen. */
 export async function reopenListing(id: number) {
   return updateListing(id, { listingStatusCode: "draft" });

@@ -2,7 +2,8 @@
  * Pure helpers for the admin listings table: status filter, search, the SDS
  * indicator and which lifecycle actions a row offers. Closing is the backend's
  * soft delete (status `closed`, order history kept); reopening moves a closed
- * listing back to draft.
+ * listing back to draft. Permanent delete is a separate hard delete the backend
+ * refuses for listings with linked records.
  */
 
 import { matchesListingSearch, type ListingSearchField } from "./listing-search";
@@ -67,9 +68,22 @@ export function countByStatus(listings: readonly Pick<AdminListingRowSource, "li
   return counts;
 }
 
-/** Closed listings can only be reopened (to draft); every other status can be closed. */
-export function adminListingActions(status: string): { canClose: boolean; canReopen: boolean } {
-  return { canClose: status !== "closed", canReopen: status === "closed" };
+/**
+ * Closed listings can only be reopened (to draft); every other status can be closed.
+ * Permanent delete can be attempted in any status; the backend decides whether linked
+ * records block it.
+ */
+export function adminListingActions(status: string): { canClose: boolean; canReopen: boolean; canDelete: boolean } {
+  return { canClose: status !== "closed", canReopen: status === "closed", canDelete: true };
+}
+
+/**
+ * Reads the `?deleted=` value a delete redirect leaves on /admin/listings. Only an
+ * `LS-<digits>` label is accepted, so a crafted link cannot put its own text in the banner.
+ */
+export function parseDeletedListingParam(value: string | null): string | null {
+  const m = /^LS-(\d{1,15})$/i.exec(value ?? "");
+  return m ? `LS-${m[1]}` : null;
 }
 
 /** Admin URLs may carry the listing as "LS-12"; the API takes the number. */
@@ -79,3 +93,6 @@ export function adminListingKey(id: string): string {
 
 export const CLOSE_LISTING_EXPLANATION =
   "Closing removes the listing from the marketplace so no new orders can be placed. Existing orders, payments and documents are kept, and you can reopen it as a draft later.";
+
+export const DELETE_LISTING_EXPLANATION =
+  "Permanently deleting removes this listing and any uploaded documents, photos, and favorites from EcoGlobe. This cannot be undone. Listings with orders, quotes, sample or lab requests, or other linked records cannot be deleted — close them instead to keep history.";

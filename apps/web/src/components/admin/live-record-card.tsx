@@ -3,10 +3,12 @@
 import { describeBackendError } from "@/lib/backend-client";
 import { PaymentReceiptLinks } from "@/components/payments/payment-receipt-links";
 import { adminListingActions } from "@/lib/admin-listings";
-import { closeListing, reopenListing } from "@/lib/listings-api";
+import { closeListing, deleteListingPermanently, reopenListing } from "@/lib/listings-api";
 import { CloseListingDialog } from "./close-listing-dialog";
+import { DeleteListingDialog } from "./delete-listing-dialog";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { useEffect, useState } from "react";
 import { Button } from "@eco-globe/ui";
@@ -237,10 +239,13 @@ export function LiveListingCard({ uiId }: { uiId: string }) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmingClose, setConfirmingClose] = useState(false);
   const [closeError, setCloseError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const router = useRouter();
 
   if (!listing) return <CardFallback error={error} />;
   const status = String(listing.listingStatusCode);
-  const { canClose, canReopen } = adminListingActions(status);
+  const { canClose, canReopen, canDelete } = adminListingActions(status);
   const documents = Array.isArray(listing.documents)
     ? (listing.documents as Array<{ documentTypeCode?: unknown }>)
     : [];
@@ -273,6 +278,20 @@ export function LiveListingCard({ uiId }: { uiId: string }) {
       setCloseError(describeBackendError(err, "The listing could not be closed."));
     }
     setBusy(false);
+  };
+
+  const deletePermanently = async () => {
+    if (!id || busy) return;
+    setBusy(true);
+    setDeleteError(null);
+    try {
+      await deleteListingPermanently(id);
+      // The record is gone; stay busy while the listings table loads with its notice.
+      router.push(`/admin/listings?deleted=LS-${listing.id}`);
+    } catch (err) {
+      setDeleteError(describeBackendError(err, "The listing could not be deleted."));
+      setBusy(false);
+    }
   };
 
   const reopen = async () => {
@@ -357,7 +376,28 @@ export function LiveListingCard({ uiId }: { uiId: string }) {
               {busy ? "Working..." : "Reopen as draft"}
             </Button>
           )}
+          {canDelete && (
+            <Button
+              variant="secondary"
+              size="md"
+              disabled={busy}
+              onClick={() => { setDeleteError(null); setConfirmingDelete(true); }}
+              className="text-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+              style={{ border: "1px solid #B91C1C" }}
+            >
+              Delete listing
+            </Button>
+          )}
           <ActionError message={actionError} />
+          {confirmingDelete && (
+            <DeleteListingDialog
+              listingLabel={`LS-${listing.id}`}
+              busy={busy}
+              error={deleteError}
+              onConfirm={() => void deletePermanently()}
+              onClose={() => setConfirmingDelete(false)}
+            />
+          )}
           {confirmingClose && (
             <CloseListingDialog
               listingLabel={`LS-${listing.id}`}
