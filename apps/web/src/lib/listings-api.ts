@@ -285,7 +285,7 @@ export interface DeletedListingSummary {
  */
 export async function deleteListingPermanently(id: number) {
   const response = await apiFetch<{ ok?: unknown; deleted?: Partial<DeletedListingSummary> }>(
-    `/api/listings/${id}?permanent=true`,
+    `/api/listings/${id}/permanent`,
     { method: "DELETE" },
   );
   if (response?.ok !== true || !response.deleted || response.deleted.id !== id) {

@@ -214,6 +214,17 @@ const listingDeletionCases: {
     missing: true,
     expectedError: { status: 404, message: "Listing not found." },
   },
+  {
+    name: "deletes via the dedicated permanent sub-route",
+    path: "42/permanent",
+    listingStatus: "published",
+  },
+  {
+    name: "denies sellers on the dedicated permanent sub-route",
+    path: "42/permanent",
+    role: "seller",
+    expectedError: { status: 403, message: "Only platform admins can permanently delete listings." },
+  },
   { name: "deletes a closed listing and audits the deleted documents" },
   {
     name: "deletes a draft listing by encoded slug",
@@ -301,7 +312,7 @@ for (const scenario of listingDeletionCases) {
       const transactional = transactionRequests.has(this);
       if (statement.startsWith("SELECT l.Id")) {
         steps.push(transactional ? "transaction listing read" : "listing read");
-        const key = decodeURIComponent(path.split("?")[0]!);
+        const key = decodeURIComponent(path.split("?")[0]!.split("/")[0]!);
         const slugLookup = key === deletionListing.slug;
         assert.match(statement, slugLookup ? /WHERE l\.Slug=@key/ : /WHERE l\.Id=@key/);
         assert.equal(param("key"), slugLookup ? deletionListing.slug : 42);
@@ -348,7 +359,7 @@ for (const scenario of listingDeletionCases) {
         assert.equal(param("user"), 7);
         assert.equal(param("company"), 58);
         assert.match(statement, /RecordTypes WHERE Code='listing'/);
-        if (path.includes("permanent=true")) {
+        if (path.includes("permanent=true") || path.endsWith("/permanent")) {
           assert.match(statement, /ActorTypes WHERE Code='admin'/);
           assert.match(statement, /COALESCE\(\(SELECT Id FROM dbo\.AuditActionTypes WHERE Code='deleted'\), \(SELECT Id FROM dbo\.AuditActionTypes WHERE Code='status_changed'\)\)/);
           assert.deepEqual(JSON.parse(param("previous")), {
@@ -406,7 +417,7 @@ for (const scenario of listingDeletionCases) {
     assert.equal(begin.mock.callCount(), 1);
     assert.equal(commit.mock.callCount(), 1);
     assert.equal(rollback.mock.callCount(), 0);
-    if (path.includes("permanent=true")) {
+    if (path.includes("permanent=true") || path.endsWith("/permanent")) {
       assert.deepEqual(steps, [...permanentReadSteps, ...permanentWriteSteps]);
       assert.deepEqual(body, {
         ok: true,

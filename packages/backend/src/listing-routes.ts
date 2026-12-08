@@ -624,6 +624,14 @@ export async function handleListingRoute(
       });
       return true;
     }
+    if (method === "DELETE" && parts.length === 4 && parts[3] === "permanent") {
+      const auth = await requireSessionAuth(request);
+      if (!auth.isAdmin)
+        throw new ApiError(403, "Only platform admins can permanently delete listings.");
+      const deleted = await permanentlyDeleteListing(decodeURIComponent(parts[2]!), auth);
+      sendJson(response, 200, { ok: true, deleted });
+      return true;
+    }
     if (method === "DELETE" && parts.length === 3) {
       const auth = await requireSessionAuth(request);
       const permanent = url.searchParams.get("permanent");
